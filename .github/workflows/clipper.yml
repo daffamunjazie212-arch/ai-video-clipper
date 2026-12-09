@@ -1,10 +1,11 @@
+YAML
 name: AI Video Clipper
 
 on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: "Link file video (Google Drive publik atau YouTube)"
+        description: "Link video YouTube atau file Google Drive publik"
         required: true
         type: string
 
@@ -20,11 +21,22 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Setup Deno (JS Runtime untuk yt-dlp)
+        uses: denoland/setup-deno@v2
+
       - name: Install FFmpeg & Font Montserrat
         run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-montserrat
 
       - name: Install Python dependencies
-        run: pip install -r requirements.txt
+        run: pip install -U -r requirements.txt
+
+      - name: Siapkan Cookies YouTube
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+        run: |
+          if [ -n "$YT_COOKIES" ]; then
+            printf '%s' "$YT_COOKIES" > cookies.txt
+          fi
 
       - name: Jalankan AI Clipper
         env:
