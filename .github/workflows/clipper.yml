@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: "Link video (Google Drive publik atau YouTube)"
+        description: "Link file video (Google Drive publik atau YouTube)"
         required: true
         type: string
 
@@ -20,8 +20,8 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install FFmpeg & Font Montserrat
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-montserrat
 
       - name: Install Python dependencies
         run: pip install -r requirements.txt
