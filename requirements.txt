@@ -1,3 +1,4 @@
 google-genai
 faster-whisper
 yt-dlp[default]
+opencv-python-headless
