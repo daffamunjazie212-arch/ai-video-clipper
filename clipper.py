@@ -8,13 +8,37 @@ from google.genai import types
 VIDEO_URL = os.environ.get("VIDEO_URL", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
+ASS_HEADER = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+ScaledBorderAndShadow: yes
 
-def format_srt_time(seconds: float) -> str:
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Montserrat,42,&H00FFFFFF,&H0000FFFF,&H00141414,&H70000000,-1,0,0,0,100,100,0.4,0,1,2.5,1.2,2,90,90,210,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+
+def format_ass_time(seconds: float) -> str:
+    seconds = max(0.0, seconds)
     hrs = int(seconds // 3600)
     mins = int((seconds % 3600) // 60)
     secs = int(seconds % 60)
-    millis = int(round((seconds - int(seconds)) * 1000))
-    return f"{hrs:02d}:{mins:02d}:{secs:02d},{millis:03d}"
+    centis = int(round((seconds - int(seconds)) * 100))
+    if centis == 100:
+        secs += 1
+        centis = 0
+    return f"{hrs}:{mins:02d}:{secs:02d}.{centis:02d}"
+
+
+def escape_ass_text(text: str) -> str:
+    clean = " ".join(text.strip().split())
+    return clean.replace("{", "(").replace("}", ")")
 
 
 def download_video(url: str, output_path: str = "input.mp4") -> None:
@@ -31,10 +55,64 @@ def download_video(url: str, output_path: str = "input.mp4") -> None:
 
 
 def transcribe_video(video_path: str):
-    print("Membuat transkrip audio dengan faster-whisper...")
+    print("Membuat transkrip audio per-kata dengan faster-whisper...")
     model = WhisperModel("small", device="cpu", compute_type="int8")
-    segments_gen, _ = model.transcribe(video_path)
+    segments_gen, _ = model.transcribe(video_path, word_timestamps=True)
     return list(segments_gen)
+
+
+def build_short_captions(segments, max_words: int = 6, max_chars: int = 38) -> list:
+    """Memecah transkrip panjang menjadi potongan kalimat/frasa pendek."""
+    captions = []
+    sentence_endings = (".", ",", "!", "?", ";", ":")
+
+    for seg in segments:
+        words = getattr(seg, "words", None)
+        if not words:
+            text = escape_ass_text(seg.text)
+            if text:
+                captions.append({"start": seg.start, "end": seg.end, "text": text})
+            continue
+
+        chunk = []
+        char_count = 0
+
+        for w in words:
+            word_text = w.word.strip()
+            if not word_text:
+                continue
+
+            chunk.append(w)
+            char_count += len(word_text) + 1
+
+            hit_punctuation = word_text.endswith(sentence_endings)
+            hit_limit = len(chunk) >= max_words or char_count >= max_chars
+
+            if hit_punctuation or hit_limit:
+                line_text = escape_ass_text(" ".join(item.word.strip() for item in chunk))
+                if line_text:
+                    captions.append(
+                        {
+                            "start": chunk[0].start,
+                            "end": chunk[-1].end,
+                            "text": line_text,
+                        }
+                    )
+                chunk = []
+                char_count = 0
+
+        if chunk:
+            line_text = escape_ass_text(" ".join(item.word.strip() for item in chunk))
+            if line_text:
+                captions.append(
+                    {
+                        "start": chunk[0].start,
+                        "end": chunk[-1].end,
+                        "text": line_text,
+                    }
+                )
+
+    return captions
 
 
 def select_clips_with_gemini(segments) -> list:
@@ -72,39 +150,51 @@ Transkrip:
     return json.loads(response.text)
 
 
-def create_srt_for_clip(segments, start_time: float, end_time: float, srt_path: str) -> None:
-    idx = 1
-    with open(srt_path, "w", encoding="utf-8") as f:
-        for seg in segments:
-            if seg.end <= start_time or seg.start >= end_time:
-                continue
-            rel_start = max(0.0, seg.start - start_time)
-            rel_end = min(end_time - start_time, seg.end - start_time)
-            if rel_end - rel_start < 0.2:
+def create_ass_for_clip(captions: list, start_time: float, end_time: float, ass_path: str) -> None:
+    anim_tag = r"{\fscx88\fscy88\t(0,110,\fscx100\fscy100)\fad(70,50)}"
+
+    with open(ass_path, "w", encoding="utf-8") as f:
+        f.write(ASS_HEADER)
+        for cap in captions:
+            if cap["end"] <= start_time or cap["start"] >= end_time:
                 continue
 
-            f.write(f"{idx}\n")
-            f.write(f"{format_srt_time(rel_start)} --> {format_srt_time(rel_end)}\n")
-            f.write(f"{seg.text.strip()}\n\n")
-            idx += 1
+            rel_start = max(0.0, cap["start"] - start_time)
+            rel_end = min(end_time - start_time, cap["end"] - start_time)
+            if rel_end - rel_start < 0.15:
+                continue
+
+            f.write(
+                f"Dialogue: 0,{format_ass_time(rel_start)},{format_ass_time(rel_end)},"
+                f"Default,,0,0,0,,{anim_tag}{cap['text']}\n"
+            )
 
 
-def render_clips(video_path: str, segments, clips: list) -> None:
+def render_clips(video_path: str, captions: list, clips: list) -> None:
     os.makedirs("output_clips", exist_ok=True)
+    fade_dur = 0.35
+
     for i, clip in enumerate(clips, start=1):
         start = float(clip["start"])
         end = float(clip["end"])
-        srt_file = f"clip_{i}.srt"
+        clip_duration = max(0.5, end - start)
+        fade_out_start = max(0.0, clip_duration - fade_dur)
+
+        ass_file = f"clip_{i}.ass"
         out_file = f"output_clips/clip_{i}.mp4"
 
-        create_srt_for_clip(segments, start, end, srt_file)
+        create_ass_for_clip(captions, start, end, ass_file)
 
         vf_filter = (
             "scale=1080:1920:force_original_aspect_ratio=increase,"
             "crop=1080:1920,"
-            f"subtitles={srt_file}:force_style='FontName=DejaVu Sans,FontSize=14,"
-            "Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
-            "BorderStyle=1,Outline=2,Alignment=2,MarginV=55'"
+            f"ass={ass_file},"
+            f"fade=t=in:st=0:d={fade_dur},"
+            f"fade=t=out:st={fade_out_start:.2f}:d={fade_dur}"
+        )
+        af_filter = (
+            f"afade=t=in:st=0:d={fade_dur},"
+            f"afade=t=out:st={fade_out_start:.2f}:d={fade_dur}"
         )
 
         print(f"Merender {out_file} ({start:.1f}s - {end:.1f}s)...")
@@ -119,6 +209,8 @@ def render_clips(video_path: str, segments, clips: list) -> None:
             video_path,
             "-vf",
             vf_filter,
+            "-af",
+            af_filter,
             "-c:v",
             "libx264",
             "-preset",
@@ -140,7 +232,8 @@ if __name__ == "__main__":
 
     download_video(VIDEO_URL, "input.mp4")
     segments = transcribe_video("input.mp4")
+    captions = build_short_captions(segments, max_words=6, max_chars=38)
     clips = select_clips_with_gemini(segments)
     print("Klip terpilih:", json.dumps(clips, indent=2))
-    render_clips("input.mp4", segments, clips)
+    render_clips("input.mp4", captions, clips)
     print("Selesai! Semua klip berhasil dirender.")
