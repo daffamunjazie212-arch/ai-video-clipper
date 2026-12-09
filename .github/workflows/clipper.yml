@@ -7,6 +7,18 @@ on:
         description: "Link video YouTube atau file Google Drive publik"
         required: true
         type: string
+      cam_position:
+        description: "Posisi Facecam Streamer ('auto' deteksi otomatis, 'center' untuk non-gaming)"
+        required: true
+        default: "bottom-left"
+        type: choice
+        options:
+          - bottom-left
+          - bottom-right
+          - top-left
+          - top-right
+          - auto
+          - center
 
 jobs:
   clip-video:
@@ -19,6 +31,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
 
       - name: Setup Deno (JS Runtime untuk yt-dlp)
         uses: denoland/setup-deno@v2
@@ -41,6 +54,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           VIDEO_URL: ${{ github.event.inputs.video_url }}
+          CAM_POSITION: ${{ github.event.inputs.cam_position }}
         run: python clipper.py
 
       - name: Upload hasil klip
