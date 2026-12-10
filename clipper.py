@@ -18,10 +18,10 @@ BRIEF = os.environ.get(
     "BRIEF",
     "Konten gaming/livestreaming seru. Cari momen epic, lucu, plot twist, atau reaksi pecah dengan gaya hook ala Dunia Games.",
 ).strip()
-CLIP_COUNT = max(1, min(6, int(os.environ.get("CLIP_COUNT", "3") or "3")))
+CLIP_COUNT = max(1, min(15, int(os.environ.get("CLIP_COUNT", "5") or "5")))
 CAM_POSITION = os.environ.get("CAM_POSITION", "bottom-right").strip().lower()
 CUSTOM_CAM_BOX = os.environ.get("CUSTOM_CAM_BOX", "").strip()
-LOGO_POSITION = os.environ.get("LOGO_POSITION", "top-right").strip().lower()
+LOGO_POSITION = os.environ.get("LOGO_POSITION", "top-center").strip().lower()
 
 FALLBACK_MODELS = [
     "gemini-3.8-flash",
@@ -241,10 +241,13 @@ def extract_audio(video_path: str, audio_path: str = "audio.wav") -> None:
 def transcribe_audio(audio_path: str, brief_context: str) -> list:
     print("Membuat transkrip akurat dengan faster-whisper (small, beam_size=5)...")
     model = WhisperModel("small", device="cpu", compute_type="int8")
+    keywords = ", ".join(
+        dict.fromkeys(re.findall(r"\b[A-Za-z0-9.]{3,}\b", brief_context))
+    )[:350]
     context_prompt = (
-        f"Transkrip Bahasa Indonesia. Konteks video: {brief_context[:260]}. "
-        "Istilah umum: true ending, canon ending, voting, viewer, bocil, plot twist, "
-        "epic, clutch, jumpscare, cutscene, livestream, guys, bro."
+        f"Transkrip Bahasa Indonesia. Istilah penting dalam video: {keywords}. "
+        "Istilah umum: topup, gacha, frame, stat langka, reward, event, skill, "
+        "true ending, canon ending, voting, viewer, cutscene, livestream, guys, bro."
     )
     segments_gen, _ = model.transcribe(
         audio_path,
@@ -398,23 +401,25 @@ def analyze_transcript_block(
 ) -> list:
     prompt = f"""
 Kamu adalah editor klip viral (TikTok/Reels/Shorts) profesional.
-Ikuti BRIEF KHUSUS VIDEO INI sebagai panduan utama pemilihan momen dan gaya penulisan judul:
-BRIEF: "{brief_context}"
+Ikuti BRIEF KHUSUS VIDEO INI sebagai panduan utama pemilihan momen, sudut pandang (clip angle), dan gaya penulisan judul:
+BRIEF:
+"{brief_context}"
 
-Baca potongan transkrip ber-timestamp berikut, lalu pilih tepat {target_count} momen paling kuat, menarik, dan layak viral sesuai brief di atas (kategori: Epic, Lucu, Panik/Rage, atau Insight/Storytelling).
+Baca potongan transkrip ber-timestamp berikut, lalu pilih hingga {target_count} momen paling kuat, menarik, dan sesuai dengan poin-poin pada brief di atas (tanpa tumpang tindih timestamp).
 
 Aturan Pemilihan & Judul Hook:
+- Jika brief mencantumkan daftar konteks dan Klip Angle, sesuaikan pemilihan momen dan `hook_title` dengan angle tersebut.
 - Sertakan 3-5 detik konteks awal (build-up) sebelum puncak momen, dan akhiri setelah punchline selesai.
 - Durasi tiap klip antara 20 sampai 58 detik.
 - Buat `hook_title`: judul pembuka singkat (maksimal 10 kata, huruf kapital, memancing rasa penasaran, gunakan tanda kutip untuk inti ucapan/kejadian).
-- Buat `sub_label`: tag singkat 2-4 kata untuk baris bawah kartu judul (contoh: `MOMEN EPIC • GTA 6`).
+- Buat `sub_label`: tag singkat 2-4 kata untuk baris bawah kartu judul (contoh: `MOMEN EPIC • KOF LEGEND`).
 - Output WAJIB berupa JSON array murni seperti format ini:
 [
   {{
     "category": "Epic",
-    "title": "misteri_npc_sadar",
-    "hook_title": "WINDAH TEMUKAN MISTERI PALING SERAM GTA 6: \\"NPC SADAR DIA NPC\\"",
-    "sub_label": "MOMEN EPIC • GTA 6",
+    "title": "gacha_dapat_orochi",
+    "hook_title": "GACHA WINDAH BERUNTUNG?! LANGSUNG DAPAT \\"OROCHI\\"",
+    "sub_label": "MOMEN GACHA • KOF LEGEND",
     "start": 12.5,
     "end": 48.0
   }}
@@ -489,9 +494,9 @@ def refine_clip_tokens_with_gemini(clip_tokens: list, brief_context: str) -> lis
     raw_sentence = " ".join(tok["text"] for tok in clip_tokens)
     prompt = f"""
 Kamu adalah korektor subtitle Bahasa Indonesia & istilah gaming/pop-culture.
-Konteks video: "{brief_context}"
+Konteks video: "{brief_context[:500]}"
 
-Tugasmu: Perbaiki HANYA kata-kata yang salah dengar/typo akibat transkrip otomatis (misalnya istilah Inggris, nama karakter, atau bahasa gaul Indonesia yang meleset bunyinya).
+Tugasmu: Perbaiki HANYA kata-kata yang salah dengar/typo akibat transkrip otomatis (misalnya istilah Inggris, nama karakter/game, atau bahasa gaul Indonesia yang meleset bunyinya).
 ATURAN KETAT:
 - JANGAN meringkas, menambah penjelasan, atau mengubah urutan kalimat.
 - Pertahankan jumlah kata semirip mungkin dengan teks asli agar sinkronisasi waktu per-kata tidak bergeser.
@@ -514,7 +519,6 @@ Teks transkrip asli:
         if not corr_words:
             return clip_tokens
 
-        # Tolak hasil koreksi jika panjangnya menyimpang terlalu jauh (>35%) agar sinkronisasi aman
         if abs(len(corr_words) - len(clip_tokens)) > max(3, int(len(clip_tokens) * 0.35)):
             return clip_tokens
 
@@ -589,7 +593,6 @@ def parse_custom_cam_box(width: int, height: int, custom_box: str) -> str | None
 
 
 def get_corner_bounds(width: int, height: int, position: str) -> tuple:
-    # Area sudut diperketat agar tidak menangkap karakter game di bagian tengah layar
     corners = {
         "bottom-right": (int(0.70 * width), int(0.56 * height), width, height),
         "bottom-left": (0, int(0.56 * height), int(0.30 * width), height),
@@ -726,7 +729,6 @@ def detect_global_facecam_crop(video_path: str, cam_position: str, custom_box: s
             print(f"Wajah belum terdeteksi otomatis, memakai crop aman [{best_pos}].")
             return fallback_cam_crop(width, height, best_pos)
 
-        # Buang deteksi outlier yang ukurannya terlalu menyimpang dari median
         med_fw_raw = statistics.median(f[2] for f in best_faces)
         filtered_faces = [
             f for f in best_faces if 0.65 * med_fw_raw <= f[2] <= 1.50 * med_fw_raw
@@ -813,12 +815,13 @@ def create_ass_for_clip(
 
 def get_logo_overlay_coords(position: str) -> str:
     coords = {
+        "top-center": "(W-w)/2:85",
         "top-right": "W-w-44:115",
         "top-left": "44:115",
         "bottom-right": "W-w-165:H-h-140",
         "bottom-left": "44:H-h-240",
     }
-    return coords.get(position, "W-w-44:115")
+    return coords.get(position, "(W-w)/2:85")
 
 
 def build_video_filter(
@@ -857,7 +860,7 @@ def build_video_filter(
     if has_logo:
         xy = get_logo_overlay_coords(logo_pos)
         logo_chain = (
-            "[2:v]scale=155:-1,format=rgba,colorchannelmixer=aa=0.92[logo];"
+            "[2:v]scale=260:200:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa=0.95[logo];"
             f"[v_card][logo]overlay={xy},"
             f"fade=t=in:st=0:d={fade_dur},"
             f"fade=t=out:st={fade_out_start:.2f}:d={fade_dur}[outv]"
@@ -902,7 +905,6 @@ def render_clips(video_path: str, all_tokens: list, clips: list) -> None:
         hook_png = f"hook_{i}.png"
         out_file = f"output_clips/clip_{i}_{cat_slug}_{title_slug}.mp4"
 
-        # Ambil token kata pada klip ini lalu koreksi salah dengar dengan Gemini
         raw_clip_tokens = [
             tok for tok in all_tokens if tok["end"] > start and tok["start"] < end
         ]
