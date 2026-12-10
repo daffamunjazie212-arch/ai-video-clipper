@@ -8,20 +8,21 @@ on:
         required: true
         type: string
       brief:
-        description: "Brief video (topik, gaya hook, momen yang dicari, istilah penting)"
+        description: "Brief video (topik, gaya hook, daftar momen/angle, istilah penting)"
         required: false
         default: "Konten gaming/livestreaming seru. Cari momen epic, lucu, plot twist, atau reaksi pecah dengan gaya hook ala Dunia Games."
         type: string
       clip_count:
         description: "Jumlah klip yang dihasilkan"
         required: true
-        default: "3"
+        default: "5"
         type: choice
         options:
-          - "2"
           - "3"
-          - "4"
           - "5"
+          - "8"
+          - "11"
+          - "12"
       cam_position:
         description: "Posisi Facecam Streamer ('center' untuk video tanpa facecam)"
         required: true
@@ -35,16 +36,17 @@ on:
           - auto
           - center
       custom_cam_box:
-        description: "Opsional: Koordinat manual facecam dalam persen x,y,w,h (contoh: 73,63,26,36)"
+        description: "Opsional: Koordinat manual facecam dalam persen x,y,w,h (contoh: 72,58,27,40)"
         required: false
         default: ""
         type: string
       logo_position:
         description: "Posisi Logo (wajib ada file logo.png di repo)"
         required: true
-        default: "top-right"
+        default: "top-center"
         type: choice
         options:
+          - top-center
           - top-right
           - top-left
           - bottom-right
