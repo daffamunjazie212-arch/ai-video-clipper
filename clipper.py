@@ -1,3 +1,4 @@
+import difflib
 import json
 import os
 import re
@@ -13,7 +14,14 @@ from PIL import Image, ImageDraw, ImageFont
 
 VIDEO_URL = os.environ.get("VIDEO_URL", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+BRIEF = os.environ.get(
+    "BRIEF",
+    "Konten gaming/livestreaming seru. Cari momen epic, lucu, plot twist, atau reaksi pecah dengan gaya hook ala Dunia Games.",
+).strip()
+CLIP_COUNT = max(1, min(6, int(os.environ.get("CLIP_COUNT", "3") or "3")))
 CAM_POSITION = os.environ.get("CAM_POSITION", "bottom-right").strip().lower()
+CUSTOM_CAM_BOX = os.environ.get("CUSTOM_CAM_BOX", "").strip()
+LOGO_POSITION = os.environ.get("LOGO_POSITION", "top-right").strip().lower()
 
 FALLBACK_MODELS = [
     "gemini-3.8-flash",
@@ -88,7 +96,7 @@ def load_montserrat_font(size: int) -> ImageFont.FreeTypeFont:
 
 
 def create_hook_card_png(hook_title: str, sub_label: str, output_png: str) -> None:
-    """Kartu judul pembuka bergaya Dunia Games (tampil 0 - 3.5 detik awal klip)."""
+    """Kartu judul pembuka (tampil 0 - 3.5 detik awal klip)."""
     width, height = 1080, 1920
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -98,7 +106,7 @@ def create_hook_card_png(hook_title: str, sub_label: str, output_png: str) -> No
 
     raw_title = " ".join(hook_title.strip().upper().split())
     if not raw_title:
-        raw_title = "MOMEN PALING PECAH DI STREAMING INI!"
+        raw_title = "MOMEN PALING PECAH DI VIDEO INI!"
 
     wrapped_lines = textwrap.wrap(raw_title, width=24)[:4]
     clean_sub = " ".join(sub_label.strip().upper().split())[:42]
@@ -230,64 +238,54 @@ def extract_audio(video_path: str, audio_path: str = "audio.wav") -> None:
     subprocess.run(cmd, check=True)
 
 
-def transcribe_audio(audio_path: str) -> list:
-    print("Membuat transkrip per-kata dengan faster-whisper (small, int8, vad)...")
+def transcribe_audio(audio_path: str, brief_context: str) -> list:
+    print("Membuat transkrip akurat dengan faster-whisper (small, beam_size=5)...")
     model = WhisperModel("small", device="cpu", compute_type="int8")
-    gaming_prompt = (
-        "Transkrip livestreaming gaming Bahasa Indonesia Windah Basudara: "
-        "true ending, canon ending, voting, viewer, bocil, plot twist, epic, "
-        "clutch, jumpscare, cutscene, livestream, GTA 6, Lucia, Jason."
+    context_prompt = (
+        f"Transkrip Bahasa Indonesia. Konteks video: {brief_context[:260]}. "
+        "Istilah umum: true ending, canon ending, voting, viewer, bocil, plot twist, "
+        "epic, clutch, jumpscare, cutscene, livestream, guys, bro."
     )
     segments_gen, _ = model.transcribe(
         audio_path,
         language="id",
-        initial_prompt=gaming_prompt,
+        initial_prompt=context_prompt,
         word_timestamps=True,
-        beam_size=1,
+        beam_size=5,
+        condition_on_previous_text=True,
         vad_filter=True,
     )
     return list(segments_gen)
 
 
-def build_short_captions(segments: list, max_words: int = 4, max_chars: int = 24) -> list:
-    """Memecah transkrip menjadi potongan 2-4 kata yang padat untuk gaya viral shorts."""
-    captions = []
-    sentence_endings = (".", ",", "!", "?", ";", ":")
-
+def extract_word_tokens(segments: list) -> list:
+    """Mengambil daftar token kata lengkap dengan timestamp presisi."""
+    tokens = []
     for seg in segments:
         words = getattr(seg, "words", None)
         if not words:
-            text = escape_ass_text(seg.text).upper()
-            if text:
-                captions.append({"start": seg.start, "end": seg.end, "words": [{"start": seg.start, "end": seg.end, "text": text}]})
+            clean = escape_ass_text(seg.text).upper()
+            if clean:
+                tokens.append({"start": seg.start, "end": seg.end, "text": clean})
             continue
 
-        chunk = []
-        char_count = 0
-
         for w in words:
-            word_text = escape_ass_text(w.word).upper()
-            if not word_text:
-                continue
+            clean = escape_ass_text(w.word).upper()
+            if clean:
+                tokens.append({"start": w.start, "end": w.end, "text": clean})
+    return tokens
 
-            chunk.append({"start": w.start, "end": w.end, "text": word_text})
-            char_count += len(word_text) + 1
 
-            hit_punctuation = word_text.endswith(sentence_endings)
-            hit_limit = len(chunk) >= max_words or char_count >= max_chars
+def group_tokens_into_captions(tokens: list, max_words: int = 4, max_chars: int = 24) -> list:
+    """Mengelompokkan token kata menjadi potongan 2-4 kata yang padat untuk subtitle."""
+    captions = []
+    sentence_endings = (".", ",", "!", "?", ";", ":")
+    chunk = []
+    char_count = 0
 
-            if hit_punctuation or hit_limit:
-                captions.append(
-                    {
-                        "start": chunk[0]["start"],
-                        "end": chunk[-1]["end"],
-                        "words": chunk,
-                    }
-                )
-                chunk = []
-                char_count = 0
-
-        if chunk:
+    for tok in tokens:
+        word_text = tok["text"]
+        if chunk and (tok["start"] - chunk[-1]["end"] > 0.75):
             captions.append(
                 {
                     "start": chunk[0]["start"],
@@ -295,6 +293,34 @@ def build_short_captions(segments: list, max_words: int = 4, max_chars: int = 24
                     "words": chunk,
                 }
             )
+            chunk = []
+            char_count = 0
+
+        chunk.append(tok)
+        char_count += len(word_text) + 1
+
+        hit_punctuation = word_text.endswith(sentence_endings)
+        hit_limit = len(chunk) >= max_words or char_count >= max_chars
+
+        if hit_punctuation or hit_limit:
+            captions.append(
+                {
+                    "start": chunk[0]["start"],
+                    "end": chunk[-1]["end"],
+                    "words": chunk,
+                }
+            )
+            chunk = []
+            char_count = 0
+
+    if chunk:
+        captions.append(
+            {
+                "start": chunk[0]["start"],
+                "end": chunk[-1]["end"],
+                "words": chunk,
+            }
+        )
 
     return captions
 
@@ -352,10 +378,10 @@ def parse_clips_json(raw_text: str, max_duration: float) -> list:
                         "category": str(item.get("category", "Highlight")),
                         "title": str(item.get("title", "klip_pilihan")),
                         "hook_title": str(
-                            item.get("hook_title", item.get("title", "MOMEN EPIC STREAMING"))
+                            item.get("hook_title", item.get("title", "MOMEN EPIC VIDEO INI"))
                         ),
                         "sub_label": str(
-                            item.get("sub_label", f"MOMEN {item.get('category', 'PILIHAN')} • STREAMING")
+                            item.get("sub_label", f"MOMEN {item.get('category', 'PILIHAN')}")
                         ),
                         "start": s,
                         "end": e,
@@ -367,19 +393,20 @@ def parse_clips_json(raw_text: str, max_duration: float) -> list:
     return valid_clips
 
 
-def analyze_transcript_block(transcript_block: str, block_duration: float, target_count: str) -> list:
+def analyze_transcript_block(
+    transcript_block: str, block_duration: float, target_count: int, brief_context: str
+) -> list:
     prompt = f"""
-Kamu adalah editor klip viral (TikTok/Reels/Shorts) profesional untuk konten gaming dan livestreaming (seperti akun Dunia Games).
-Baca potongan transkrip ber-timestamp berikut, lalu pilih {target_count} momen paling menarik dan layak viral dari kategori:
-1. EPIC / CLUTCH: Momen menang dramatis, plot twist, misteri terungkap, atau klimaks permainan.
-2. LUCU / NGAKAK: Lawakan spontan, interaksi kocak dengan penonton/chat, reaksi konyol, atau kejadian absurd.
-3. MARAH / RAGE / PANIK: Momen kesal, panik kena jumpscare, kena troll/bug, atau frustrasi yang menghibur.
-4. EDUKASI / STORYTELLING: Momen bedah teori, cerita menarik, atau penjelasan mendalam.
+Kamu adalah editor klip viral (TikTok/Reels/Shorts) profesional.
+Ikuti BRIEF KHUSUS VIDEO INI sebagai panduan utama pemilihan momen dan gaya penulisan judul:
+BRIEF: "{brief_context}"
+
+Baca potongan transkrip ber-timestamp berikut, lalu pilih tepat {target_count} momen paling kuat, menarik, dan layak viral sesuai brief di atas (kategori: Epic, Lucu, Panik/Rage, atau Insight/Storytelling).
 
 Aturan Pemilihan & Judul Hook:
-- Sertakan 3-5 detik konteks awal (build-up) sebelum puncak reaksi, dan akhiri setelah punchline selesai.
+- Sertakan 3-5 detik konteks awal (build-up) sebelum puncak momen, dan akhiri setelah punchline selesai.
 - Durasi tiap klip antara 20 sampai 58 detik.
-- Buat `hook_title`: judul pembuka singkat bergaya media gaming (maksimal 10 kata, huruf kapital, memancing rasa penasaran, gunakan tanda kutip untuk inti kejadian). Contoh: `WINDAH TEMUKAN MISTERI PALING SERAM GTA 6: "NPC SADAR DIA NPC"`
+- Buat `hook_title`: judul pembuka singkat (maksimal 10 kata, huruf kapital, memancing rasa penasaran, gunakan tanda kutip untuk inti ucapan/kejadian).
 - Buat `sub_label`: tag singkat 2-4 kata untuk baris bawah kartu judul (contoh: `MOMEN EPIC • GTA 6`).
 - Output WAJIB berupa JSON array murni seperti format ini:
 [
@@ -400,8 +427,8 @@ Transkrip:
     return parse_clips_json(raw_json, block_duration)
 
 
-def select_clips_with_gemini(segments: list, video_path: str = "input.mp4") -> list:
-    print("Menganalisis momen terbaik & membuat hook title dengan Gemini...")
+def select_clips_with_gemini(segments: list, video_path: str, brief_context: str, desired_count: int) -> list:
+    print(f"Menganalisis momen terbaik sesuai brief (target {desired_count} klip)...")
     video_duration = get_video_duration(video_path)
 
     if not segments:
@@ -410,8 +437,8 @@ def select_clips_with_gemini(segments: list, video_path: str = "input.mp4") -> l
                 {
                     "category": "Highlight",
                     "title": "highlight_utama",
-                    "hook_title": "MOMEN PALING PECAH DI STREAMING INI!",
-                    "sub_label": "HIGHLIGHT • STREAMING",
+                    "hook_title": "MOMEN PALING PECAH DI VIDEO INI!",
+                    "sub_label": "HIGHLIGHT • PILIHAN",
                     "start": 0.0,
                     "end": min(45.0, video_duration),
                 }
@@ -429,36 +456,145 @@ def select_clips_with_gemini(segments: list, video_path: str = "input.mp4") -> l
     clips = []
     if len(transcript_lines) > 650:
         chunk_size = 550
+        num_blocks = max(1, (len(transcript_lines) + chunk_size - 1) // chunk_size)
+        per_block = max(1, (desired_count + num_blocks - 1) // num_blocks)
         for idx in range(0, len(transcript_lines), chunk_size):
             block = "\n".join(transcript_lines[idx : idx + chunk_size])
             print(f"Menganalisis bagian transkrip ke-{(idx // chunk_size) + 1}...")
-            clips.extend(analyze_transcript_block(block, total_duration, "1 sampai 2"))
+            clips.extend(analyze_transcript_block(block, total_duration, per_block, brief_context))
     else:
         full_transcript = "\n".join(transcript_lines)
-        target = "2 sampai 3" if total_duration < 1200 else "3 sampai 5"
-        clips = analyze_transcript_block(full_transcript, total_duration, target)
+        clips = analyze_transcript_block(full_transcript, total_duration, desired_count, brief_context)
 
     if not clips and total_duration >= 5.0:
         clips = [
             {
                 "category": "Highlight",
                 "title": "highlight_utama",
-                "hook_title": "MOMEN PALING PECAH DI STREAMING INI!",
-                "sub_label": "HIGHLIGHT • STREAMING",
+                "hook_title": "MOMEN PALING PECAH DI VIDEO INI!",
+                "sub_label": "HIGHLIGHT • PILIHAN",
                 "start": 0.0,
                 "end": min(55.0, total_duration),
             }
         ]
 
-    return clips[:6]
+    return clips[:desired_count]
+
+
+def refine_clip_tokens_with_gemini(clip_tokens: list, brief_context: str) -> list:
+    """Mengoreksi kata-kata yang salah dengar oleh Whisper sambil menjaga timestamp per-kata tetap sinkron."""
+    if not clip_tokens:
+        return clip_tokens
+
+    raw_sentence = " ".join(tok["text"] for tok in clip_tokens)
+    prompt = f"""
+Kamu adalah korektor subtitle Bahasa Indonesia & istilah gaming/pop-culture.
+Konteks video: "{brief_context}"
+
+Tugasmu: Perbaiki HANYA kata-kata yang salah dengar/typo akibat transkrip otomatis (misalnya istilah Inggris, nama karakter, atau bahasa gaul Indonesia yang meleset bunyinya).
+ATURAN KETAT:
+- JANGAN meringkas, menambah penjelasan, atau mengubah urutan kalimat.
+- Pertahankan jumlah kata semirip mungkin dengan teks asli agar sinkronisasi waktu per-kata tidak bergeser.
+- Output WAJIB JSON object: {{"corrected_text": "..."}}
+
+Teks transkrip asli:
+{raw_sentence}
+"""
+    try:
+        raw_res = call_gemini_with_fallback(prompt)
+        cleaned = raw_res.strip()
+        if cleaned.startswith("```"):
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE).strip()
+        parsed = json.loads(cleaned)
+        corrected_str = str(parsed.get("corrected_text", "")).strip()
+        if not corrected_str:
+            return clip_tokens
+
+        corr_words = [escape_ass_text(w).upper() for w in corrected_str.split() if escape_ass_text(w)]
+        if not corr_words:
+            return clip_tokens
+
+        # Tolak hasil koreksi jika panjangnya menyimpang terlalu jauh (>35%) agar sinkronisasi aman
+        if abs(len(corr_words) - len(clip_tokens)) > max(3, int(len(clip_tokens) * 0.35)):
+            return clip_tokens
+
+        raw_words = [tok["text"] for tok in clip_tokens]
+        matcher = difflib.SequenceMatcher(None, raw_words, corr_words)
+        aligned_tokens = []
+
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                for offset in range(i2 - i1):
+                    src = clip_tokens[i1 + offset]
+                    aligned_tokens.append(
+                        {"start": src["start"], "end": src["end"], "text": corr_words[j1 + offset]}
+                    )
+            elif tag == "replace":
+                span_start = clip_tokens[i1]["start"]
+                span_end = clip_tokens[i2 - 1]["end"]
+                count = j2 - j1
+                if count == (i2 - i1):
+                    for offset in range(count):
+                        src = clip_tokens[i1 + offset]
+                        aligned_tokens.append(
+                            {"start": src["start"], "end": src["end"], "text": corr_words[j1 + offset]}
+                        )
+                else:
+                    step = max(0.05, (span_end - span_start) / max(1, count))
+                    for offset in range(count):
+                        w_s = span_start + offset * step
+                        w_e = span_end if offset == count - 1 else (w_s + step)
+                        aligned_tokens.append({"start": w_s, "end": w_e, "text": corr_words[j1 + offset]})
+            elif tag == "insert":
+                ref_idx = min(i1, len(clip_tokens) - 1)
+                ref_tok = clip_tokens[ref_idx]
+                for offset in range(j2 - j1):
+                    aligned_tokens.append(
+                        {"start": ref_tok["start"], "end": ref_tok["end"], "text": corr_words[j1 + offset]}
+                    )
+            elif tag == "delete":
+                continue
+
+        return aligned_tokens if aligned_tokens else clip_tokens
+    except Exception as err:
+        print(f"Lewati koreksi subtitle (pakai hasil Whisper langsung): {err}")
+        return clip_tokens
+
+
+def parse_custom_cam_box(width: int, height: int, custom_box: str) -> str | None:
+    """Mengubah input koordinat manual persen (x,y,w,h) menjadi crop presisi 1080:840."""
+    if not custom_box:
+        return None
+    try:
+        parts = [float(p.strip().replace("%", "")) for p in custom_box.split(",")]
+        if len(parts) != 4:
+            return None
+        xp, yp, wp, hp = parts
+        cx = ((xp + wp / 2.0) / 100.0) * width
+        cy = ((yp + hp / 2.0) / 100.0) * height
+        raw_h = max(0.15 * height, (hp / 100.0) * height)
+        target_ar = 1080.0 / 840.0
+        crop_h = int(round(min(height, raw_h)))
+        crop_w = int(round(crop_h * target_ar))
+        if crop_w > width:
+            crop_w = width
+            crop_h = int(round(crop_w / target_ar))
+
+        x1 = max(0, min(width - crop_w, int(round(cx - crop_w / 2.0))))
+        y1 = max(0, min(height - crop_h, int(round(cy - crop_h / 2.0))))
+        print(f"Memakai koordinat facecam manual: crop={crop_w}:{crop_h}:{x1}:{y1}")
+        return f"crop={crop_w}:{crop_h}:{x1}:{y1}"
+    except Exception:
+        return None
 
 
 def get_corner_bounds(width: int, height: int, position: str) -> tuple:
+    # Area sudut diperketat agar tidak menangkap karakter game di bagian tengah layar
     corners = {
-        "bottom-right": (int(0.68 * width), int(0.55 * height), width, height),
-        "bottom-left": (0, int(0.55 * height), int(0.32 * width), height),
-        "top-right": (int(0.68 * width), 0, width, int(0.45 * height)),
-        "top-left": (0, 0, int(0.32 * width), int(0.45 * height)),
+        "bottom-right": (int(0.70 * width), int(0.56 * height), width, height),
+        "bottom-left": (0, int(0.56 * height), int(0.30 * width), height),
+        "top-right": (int(0.70 * width), 0, width, int(0.44 * height)),
+        "top-left": (0, 0, int(0.30 * width), int(0.44 * height)),
     }
     return corners.get(position, corners["bottom-right"])
 
@@ -466,7 +602,7 @@ def get_corner_bounds(width: int, height: int, position: str) -> tuple:
 def fallback_cam_crop(width: int, height: int, position: str) -> str:
     pos = "bottom-right" if position == "auto" else position
     target_ar = 1080.0 / 840.0
-    ch = int(round(0.24 * height))
+    ch = int(round(0.26 * height))
     cw = int(round(ch * target_ar))
     cw = min(cw, width)
 
@@ -489,8 +625,8 @@ def fallback_cam_crop(width: int, height: int, position: str) -> str:
     return f"crop={cw}:{ch}:{x1}:{y1}"
 
 
-def detect_global_facecam_crop(video_path: str, cam_position: str) -> str:
-    """Memindai 45 frame dan mengunci zoom presisi tepat di wajah & bahu streamer."""
+def detect_global_facecam_crop(video_path: str, cam_position: str, custom_box: str = "") -> str:
+    """Memindai 60 frame di seluruh video dengan filter outlier agar facecam pas di semua klip."""
     try:
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
@@ -498,6 +634,12 @@ def detect_global_facecam_crop(video_path: str, cam_position: str) -> str:
 
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1920
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 1080
+
+        manual_crop = parse_custom_cam_box(width, height, custom_box)
+        if manual_crop:
+            cap.release()
+            return manual_crop
+
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
         total_dur = (total_frames / fps) if fps > 0 else 0.0
@@ -523,10 +665,12 @@ def detect_global_facecam_crop(video_path: str, cam_position: str) -> str:
         )
 
         detections_by_pos = {pos: [] for pos in candidate_positions}
-        sample_count = 45
+        sample_count = 60
+        min_face_w = max(36, int(0.036 * width))
+        min_face_h = max(36, int(0.055 * height))
 
         for idx in range(sample_count):
-            ts = total_dur * (0.05 + 0.90 * (idx / max(1, sample_count - 1)))
+            ts = total_dur * (0.04 + 0.92 * (idx / max(1, sample_count - 1)))
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(ts * fps))
             ok, frame = cap.read()
             if not ok or frame is None:
@@ -545,8 +689,8 @@ def detect_global_facecam_crop(video_path: str, cam_position: str) -> str:
                     faces = detector.detectMultiScale(
                         roi,
                         scaleFactor=1.08,
-                        minNeighbors=3,
-                        minSize=(32, 32),
+                        minNeighbors=4,
+                        minSize=(min_face_w, min_face_h),
                     )
                     if len(faces) > 0:
                         fx, fy, fw, fh = max(faces, key=lambda b: b[2] * b[3])
@@ -558,8 +702,8 @@ def detect_global_facecam_crop(video_path: str, cam_position: str) -> str:
                         faces_flip = detector.detectMultiScale(
                             flipped_roi,
                             scaleFactor=1.08,
-                            minNeighbors=3,
-                            minSize=(32, 32),
+                            minNeighbors=4,
+                            minSize=(min_face_w, min_face_h),
                         )
                         if len(faces_flip) > 0:
                             fx_f, fy, fw, fh = max(faces_flip, key=lambda b: b[2] * b[3])
@@ -582,18 +726,23 @@ def detect_global_facecam_crop(video_path: str, cam_position: str) -> str:
             print(f"Wajah belum terdeteksi otomatis, memakai crop aman [{best_pos}].")
             return fallback_cam_crop(width, height, best_pos)
 
-        med_fx = statistics.median(f[0] for f in best_faces)
-        med_fy = statistics.median(f[1] for f in best_faces)
-        med_fw = statistics.median(f[2] for f in best_faces)
-        med_fh = statistics.median(f[3] for f in best_faces)
+        # Buang deteksi outlier yang ukurannya terlalu menyimpang dari median
+        med_fw_raw = statistics.median(f[2] for f in best_faces)
+        filtered_faces = [
+            f for f in best_faces if 0.65 * med_fw_raw <= f[2] <= 1.50 * med_fw_raw
+        ] or best_faces
+
+        med_fx = statistics.median(f[0] for f in filtered_faces)
+        med_fy = statistics.median(f[1] for f in filtered_faces)
+        med_fw = statistics.median(f[2] for f in filtered_faces)
+        med_fh = statistics.median(f[3] for f in filtered_faces)
 
         face_cx = med_fx + (med_fw / 2.0)
         face_cy = med_fy + (med_fh / 2.0)
 
-        # Crop ketat proporsional agar kepala & bahu tepat di tengah panel bawah (1080x840)
         target_ar = 1080.0 / 840.0
-        crop_h = int(round(max(med_fh * 2.25, 0.21 * height)))
-        crop_h = min(crop_h, int(0.28 * height))
+        crop_h = int(round(max(med_fh * 2.55, 0.24 * height)))
+        crop_h = min(crop_h, int(0.32 * height))
         crop_w = int(round(crop_h * target_ar))
 
         if crop_w > width:
@@ -601,13 +750,13 @@ def detect_global_facecam_crop(video_path: str, cam_position: str) -> str:
             crop_h = int(round(crop_w / target_ar))
 
         x1 = int(round(face_cx - (crop_w / 2.0)))
-        y1 = int(round(face_cy - (crop_h * 0.45)))
+        y1 = int(round(face_cy - (crop_h * 0.43)))
 
         x1 = max(0, min(width - crop_w, x1))
         y1 = max(0, min(height - crop_h, y1))
 
         print(
-            f"Facecam terkunci presisi di [{best_pos}] ({len(best_faces)}/{sample_count} frame): "
+            f"Facecam terkunci presisi di [{best_pos}] ({len(filtered_faces)}/{sample_count} frame): "
             f"crop={crop_w}:{crop_h}:{x1}:{y1}"
         )
         return f"crop={crop_w}:{crop_h}:{x1}:{y1}"
@@ -636,7 +785,6 @@ def create_ass_for_clip(
                 w_start = max(0.0, active_w["start"] - start_time)
                 w_end = min(end_time - start_time, active_w["end"] - start_time)
 
-                # Tahan subtitle selama kartu judul pembuka tampil agar layar bersih
                 if w_end <= skip_until:
                     continue
                 w_start = max(w_start, skip_until)
@@ -663,13 +811,27 @@ def create_ass_for_clip(
                 )
 
 
+def get_logo_overlay_coords(position: str) -> str:
+    coords = {
+        "top-right": "W-w-44:115",
+        "top-left": "44:115",
+        "bottom-right": "W-w-165:H-h-140",
+        "bottom-left": "44:H-h-240",
+    }
+    return coords.get(position, "W-w-44:115")
+
+
 def build_video_filter(
-    cam_crop: str | None, ass_file: str, fade_dur: float, fade_out_start: float, hook_end: float
+    cam_crop: str | None,
+    ass_file: str,
+    fade_dur: float,
+    fade_out_start: float,
+    hook_end: float,
+    has_logo: bool,
+    logo_pos: str,
 ) -> str:
     if cam_crop:
-        # Atas (1080x1080): Gameplay 78% lebar (membuang inset wajah kecil di tepi kanan) di atas ambient blur berwarna
-        # Bawah (1080x840): Facecam streamer terkunci presisi di tengah panel
-        return (
+        base_chain = (
             "[0:v]split=3[v_game_bg][v_game_fg][v_cam];"
             "[v_game_bg]scale=1080:1076:force_original_aspect_ratio=increase,"
             "crop=1080:1076,gblur=sigma=30,eq=brightness=-0.04:saturation=1.18[g_bg];"
@@ -679,32 +841,50 @@ def build_video_filter(
             "crop=1080:840[bottom];"
             "[top][bottom]vstack=inputs=2,"
             f"ass={ass_file}[v_sub];"
-            f"[1:v]format=rgba,fade=t=in:st=0:d=0.25:alpha=1,fade=t=out:st={hook_end - 0.35:.2f}:d=0.35:alpha=1[card];"
-            "[v_sub][card]overlay=0:0:eof_action=pass,"
+        )
+    else:
+        base_chain = (
+            "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
+            "crop=1080:1920,"
+            f"ass={ass_file}[v_sub];"
+        )
+
+    card_chain = (
+        f"[1:v]format=rgba,fade=t=in:st=0:d=0.25:alpha=1,fade=t=out:st={hook_end - 0.35:.2f}:d=0.35:alpha=1[card];"
+        "[v_sub][card]overlay=0:0:eof_action=pass[v_card];"
+    )
+
+    if has_logo:
+        xy = get_logo_overlay_coords(logo_pos)
+        logo_chain = (
+            "[2:v]scale=155:-1,format=rgba,colorchannelmixer=aa=0.92[logo];"
+            f"[v_card][logo]overlay={xy},"
             f"fade=t=in:st=0:d={fade_dur},"
             f"fade=t=out:st={fade_out_start:.2f}:d={fade_dur}[outv]"
         )
+    else:
+        logo_chain = (
+            f"[v_card]fade=t=in:st=0:d={fade_dur},"
+            f"fade=t=out:st={fade_out_start:.2f}:d={fade_dur}[outv]"
+        )
 
-    return (
-        "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-        "crop=1080:1920,"
-        f"ass={ass_file}[v_sub];"
-        f"[1:v]format=rgba,fade=t=in:st=0:d=0.25:alpha=1,fade=t=out:st={hook_end - 0.35:.2f}:d=0.35:alpha=1[card];"
-        "[v_sub][card]overlay=0:0:eof_action=pass,"
-        f"fade=t=in:st=0:d={fade_dur},"
-        f"fade=t=out:st={fade_out_start:.2f}:d={fade_dur}[outv]"
-    )
+    return base_chain + card_chain + logo_chain
 
 
-def render_clips(video_path: str, captions: list, clips: list) -> None:
+def render_clips(video_path: str, all_tokens: list, clips: list) -> None:
     os.makedirs("output_clips", exist_ok=True)
     fade_dur = 0.35
     is_split = CAM_POSITION in SPLIT_CAM_MODES
-    # MarginV=815 menempatkan subtitle pas di garis batas tengah antara gameplay & facecam
     margin_v = 815 if is_split else 240
+    has_logo = os.path.exists("logo.png") and LOGO_POSITION != "none"
+
+    if has_logo:
+        print(f"Logo ditemukan (logo.png), dipasang di posisi [{LOGO_POSITION}].")
+    else:
+        print("Render tanpa logo (logo.png tidak ada atau posisi disetel ke 'none').")
 
     global_cam_crop = (
-        detect_global_facecam_crop(video_path, CAM_POSITION)
+        detect_global_facecam_crop(video_path, CAM_POSITION, CUSTOM_CAM_BOX)
         if is_split
         else None
     )
@@ -722,14 +902,21 @@ def render_clips(video_path: str, captions: list, clips: list) -> None:
         hook_png = f"hook_{i}.png"
         out_file = f"output_clips/clip_{i}_{cat_slug}_{title_slug}.mp4"
 
+        # Ambil token kata pada klip ini lalu koreksi salah dengar dengan Gemini
+        raw_clip_tokens = [
+            tok for tok in all_tokens if tok["end"] > start and tok["start"] < end
+        ]
+        refined_tokens = refine_clip_tokens_with_gemini(raw_clip_tokens, BRIEF)
+        clip_captions = group_tokens_into_captions(refined_tokens, max_words=4, max_chars=24)
+
         create_hook_card_png(
             clip.get("hook_title", ""),
             clip.get("sub_label", ""),
             hook_png,
         )
-        create_ass_for_clip(captions, start, end, ass_file, margin_v, skip_until=hook_end)
+        create_ass_for_clip(clip_captions, start, end, ass_file, margin_v, skip_until=hook_end)
         filter_complex = build_video_filter(
-            global_cam_crop, ass_file, fade_dur, fade_out_start, hook_end
+            global_cam_crop, ass_file, fade_dur, fade_out_start, hook_end, has_logo, LOGO_POSITION
         )
         af_filter = (
             f"afade=t=in:st=0:d={fade_dur},"
@@ -755,6 +942,11 @@ def render_clips(video_path: str, captions: list, clips: list) -> None:
             f"{hook_end:.2f}",
             "-i",
             hook_png,
+        ]
+        if has_logo:
+            cmd.extend(["-i", "logo.png"])
+
+        cmd.extend([
             "-filter_complex",
             filter_complex,
             "-af",
@@ -774,7 +966,7 @@ def render_clips(video_path: str, captions: list, clips: list) -> None:
             "-b:a",
             "128k",
             out_file,
-        ]
+        ])
         subprocess.run(cmd, check=True)
 
 
@@ -784,9 +976,9 @@ if __name__ == "__main__":
 
     download_video(VIDEO_URL, "input.mp4")
     extract_audio("input.mp4", "audio.wav")
-    segments = transcribe_audio("audio.wav")
-    captions = build_short_captions(segments, max_words=4, max_chars=24)
-    clips = select_clips_with_gemini(segments, "input.mp4")
+    segments = transcribe_audio("audio.wav", BRIEF)
+    all_tokens = extract_word_tokens(segments)
+    clips = select_clips_with_gemini(segments, "input.mp4", BRIEF, CLIP_COUNT)
     print("Klip terpilih:", json.dumps(clips, indent=2))
-    render_clips("input.mp4", captions, clips)
+    render_clips("input.mp4", all_tokens, clips)
     print("Selesai! Semua klip berhasil dirender.")
