@@ -95,6 +95,38 @@ def load_montserrat_font(size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default()
 
 
+def find_and_prepare_logo(output_png: str = "prepared_logo.png") -> bool:
+    """Mencari file logo/watermark di repository (case-insensitive) dan menormalisasinya ke RGBA."""
+    valid_exts = (".png", ".jpg", ".jpeg", ".webp")
+    candidates = []
+
+    for root, dirs, files in os.walk("."):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "output_clips"]
+        for fname in files:
+            lower = fname.lower()
+            if lower == "prepared_logo.png" or lower.startswith("hook_"):
+                continue
+            if lower.endswith(valid_exts) and ("logo" in lower or "watermark" in lower):
+                full_path = os.path.join(root, fname)
+                priority = 0 if full_path in ("./logo.png", "logo.png") else 1
+                candidates.append((priority, full_path))
+
+    if not candidates:
+        root_files = [f for f in os.listdir(".") if not f.startswith(".")]
+        print(f"PERINGATAN: File logo tidak ditemukan! Daftar file di repo saat ini: {root_files}")
+        return False
+
+    candidates.sort(key=lambda item: item[0])
+    chosen_path = candidates[0][1]
+    print(f"File logo ditemukan: {chosen_path}")
+
+    img = Image.open(chosen_path).convert("RGBA")
+    img.thumbnail((300, 175), Image.Resampling.LANCZOS)
+    img.save(output_png, "PNG")
+    print(f"Logo siap dipasang ({img.width}x{img.height} px) -> {output_png}")
+    return True
+
+
 def create_hook_card_png(hook_title: str, sub_label: str, output_png: str) -> None:
     """Kartu judul pembuka (tampil 0 - 3.5 detik awal klip)."""
     width, height = 1080, 1920
@@ -815,13 +847,13 @@ def create_ass_for_clip(
 
 def get_logo_overlay_coords(position: str) -> str:
     coords = {
-        "top-center": "(W-w)/2:85",
+        "top-center": "(W-w)/2:55",
         "top-right": "W-w-44:115",
         "top-left": "44:115",
         "bottom-right": "W-w-165:H-h-140",
         "bottom-left": "44:H-h-240",
     }
-    return coords.get(position, "(W-w)/2:85")
+    return coords.get(position, "(W-w)/2:55")
 
 
 def build_video_filter(
@@ -834,11 +866,12 @@ def build_video_filter(
     logo_pos: str,
 ) -> str:
     if cam_crop:
+        # Crop simetris 72% lebar (buang 14% kiri & 14% kanan) agar gameplay tepat di tengah (50%)
         base_chain = (
             "[0:v]split=3[v_game_bg][v_game_fg][v_cam];"
             "[v_game_bg]scale=1080:1076:force_original_aspect_ratio=increase,"
             "crop=1080:1076,gblur=sigma=30,eq=brightness=-0.04:saturation=1.18[g_bg];"
-            "[v_game_fg]crop=iw*0.78:ih:iw*0.02:0,scale=1080:-2[g_fg];"
+            "[v_game_fg]crop=iw*0.72:ih:iw*0.14:0,scale=1080:-2[g_fg];"
             "[g_bg][g_fg]overlay=(W-w)/2:(H-h)/2,pad=1080:1080:0:0:color=#14161C[top];"
             f"[v_cam]{cam_crop},scale=1080:840:force_original_aspect_ratio=increase,"
             "crop=1080:840[bottom];"
@@ -860,7 +893,7 @@ def build_video_filter(
     if has_logo:
         xy = get_logo_overlay_coords(logo_pos)
         logo_chain = (
-            "[2:v]scale=260:200:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa=0.95[logo];"
+            "[2:v]format=rgba,colorchannelmixer=aa=0.95[logo];"
             f"[v_card][logo]overlay={xy},"
             f"fade=t=in:st=0:d={fade_dur},"
             f"fade=t=out:st={fade_out_start:.2f}:d={fade_dur}[outv]"
@@ -879,12 +912,14 @@ def render_clips(video_path: str, all_tokens: list, clips: list) -> None:
     fade_dur = 0.35
     is_split = CAM_POSITION in SPLIT_CAM_MODES
     margin_v = 815 if is_split else 240
-    has_logo = os.path.exists("logo.png") and LOGO_POSITION != "none"
+
+    prepared_logo = "prepared_logo.png"
+    has_logo = (LOGO_POSITION != "none") and find_and_prepare_logo(prepared_logo)
 
     if has_logo:
-        print(f"Logo ditemukan (logo.png), dipasang di posisi [{LOGO_POSITION}].")
+        print(f"Logo aktif di posisi [{LOGO_POSITION}].")
     else:
-        print("Render tanpa logo (logo.png tidak ada atau posisi disetel ke 'none').")
+        print("Render tanpa logo.")
 
     global_cam_crop = (
         detect_global_facecam_crop(video_path, CAM_POSITION, CUSTOM_CAM_BOX)
@@ -946,7 +981,14 @@ def render_clips(video_path: str, all_tokens: list, clips: list) -> None:
             hook_png,
         ]
         if has_logo:
-            cmd.extend(["-i", "logo.png"])
+            cmd.extend([
+                "-loop",
+                "1",
+                "-t",
+                f"{clip_duration:.2f}",
+                "-i",
+                prepared_logo,
+            ])
 
         cmd.extend([
             "-filter_complex",
