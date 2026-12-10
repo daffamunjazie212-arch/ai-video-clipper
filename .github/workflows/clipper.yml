@@ -7,8 +7,23 @@ on:
         description: "Link file Google Drive publik atau video YouTube"
         required: true
         type: string
+      brief:
+        description: "Brief video (topik, gaya hook, momen yang dicari, istilah penting)"
+        required: false
+        default: "Konten gaming/livestreaming seru. Cari momen epic, lucu, plot twist, atau reaksi pecah dengan gaya hook ala Dunia Games."
+        type: string
+      clip_count:
+        description: "Jumlah klip yang dihasilkan"
+        required: true
+        default: "3"
+        type: choice
+        options:
+          - "2"
+          - "3"
+          - "4"
+          - "5"
       cam_position:
-        description: "Posisi Facecam Streamer ('bottom-right' untuk Windah, 'center' untuk non-gaming)"
+        description: "Posisi Facecam Streamer ('center' untuk video tanpa facecam)"
         required: true
         default: "bottom-right"
         type: choice
@@ -19,6 +34,22 @@ on:
           - top-left
           - auto
           - center
+      custom_cam_box:
+        description: "Opsional: Koordinat manual facecam dalam persen x,y,w,h (contoh: 73,63,26,36)"
+        required: false
+        default: ""
+        type: string
+      logo_position:
+        description: "Posisi Logo (wajib ada file logo.png di repo)"
+        required: true
+        default: "top-right"
+        type: choice
+        options:
+          - top-right
+          - top-left
+          - bottom-right
+          - bottom-left
+          - none
 
 jobs:
   clip-video:
@@ -54,7 +85,11 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           VIDEO_URL: ${{ github.event.inputs.video_url }}
+          BRIEF: ${{ github.event.inputs.brief }}
+          CLIP_COUNT: ${{ github.event.inputs.clip_count }}
           CAM_POSITION: ${{ github.event.inputs.cam_position }}
+          CUSTOM_CAM_BOX: ${{ github.event.inputs.custom_cam_box }}
+          LOGO_POSITION: ${{ github.event.inputs.logo_position }}
         run: python clipper.py
 
       - name: Upload hasil klip
