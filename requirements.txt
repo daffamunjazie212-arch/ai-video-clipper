@@ -1,5 +1,5 @@
 google-genai
 faster-whisper
 yt-dlp[default]
-bgutil-ytdlp-pot-provider
 opencv-python-headless<5.0
+Pillow
