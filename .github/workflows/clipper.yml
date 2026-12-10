@@ -4,19 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: "Link video YouTube atau file Google Drive publik"
+        description: "Link file Google Drive publik atau video YouTube"
         required: true
         type: string
       cam_position:
-        description: "Posisi Facecam Streamer ('auto' deteksi otomatis, 'center' untuk non-gaming)"
+        description: "Posisi Facecam Streamer ('bottom-right' untuk Windah, 'center' untuk non-gaming)"
         required: true
-        default: "bottom-left"
+        default: "bottom-right"
         type: choice
         options:
-          - bottom-left
           - bottom-right
-          - top-left
+          - bottom-left
           - top-right
+          - top-left
           - auto
           - center
 
