@@ -10,7 +10,7 @@ import cv2
 from faster_whisper import WhisperModel
 from google import genai
 from google.genai import types
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 VIDEO_URL = os.environ.get("VIDEO_URL", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -96,7 +96,7 @@ def load_montserrat_font(size: int) -> ImageFont.FreeTypeFont:
 
 
 def find_and_prepare_logo(output_png: str = "prepared_logo.png") -> bool:
-    """Mencari file logo/watermark di repository (case-insensitive) dan menormalisasinya ke RGBA."""
+    """Mencari logo, memotong ruang kosong transparan di pinggirnya, lalu memperbesar & memberi bayangan kontras."""
     valid_exts = (".png", ".jpg", ".jpeg", ".webp")
     candidates = []
 
@@ -113,7 +113,7 @@ def find_and_prepare_logo(output_png: str = "prepared_logo.png") -> bool:
 
     if not candidates:
         root_files = [f for f in os.listdir(".") if not f.startswith(".")]
-        print(f"PERINGATAN: File logo tidak ditemukan! Daftar file di repo saat ini: {root_files}")
+        print(f"PERINGATAN: File logo tidak ditemukan! Daftar file di repo: {root_files}")
         return False
 
     candidates.sort(key=lambda item: item[0])
@@ -121,9 +121,34 @@ def find_and_prepare_logo(output_png: str = "prepared_logo.png") -> bool:
     print(f"File logo ditemukan: {chosen_path}")
 
     img = Image.open(chosen_path).convert("RGBA")
-    img.thumbnail((300, 175), Image.Resampling.LANCZOS)
-    img.save(output_png, "PNG")
-    print(f"Logo siap dipasang ({img.width}x{img.height} px) -> {output_png}")
+
+    # Potong area transparan kosong di sekeliling objek logo agar tidak mengecil
+    alpha = img.getchannel("A")
+    bbox = alpha.point(lambda p: 255 if p > 12 else 0).getbbox()
+    if bbox:
+        img = img.crop(bbox)
+
+    # Ubah ukuran objek logo asli agar proporsional dan besar di layar (lebar maks 440px, tinggi maks 190px)
+    target_max_w, target_max_h = 440, 190
+    scale = min(target_max_w / max(1, img.width), target_max_h / max(1, img.height))
+    new_w = max(1, int(round(img.width * scale)))
+    new_h = max(1, int(round(img.height * scale)))
+    img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+    # Tambahkan bayangan gelap lembut agar teks putih logo terbaca jelas di atas background terang
+    pad = 18
+    canvas = Image.new("RGBA", (new_w + pad * 2, new_h + pad * 2), (0, 0, 0, 0))
+    shadow_mask = img.getchannel("A")
+    shadow_layer = Image.new("RGBA", img.size, (0, 0, 0, 195))
+    shadow_canvas = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    shadow_canvas.paste(shadow_layer, (pad, pad + 3), mask=shadow_mask)
+    shadow_canvas = shadow_canvas.filter(ImageFilter.GaussianBlur(radius=7))
+
+    canvas = Image.alpha_composite(canvas, shadow_canvas)
+    canvas.paste(img, (pad, pad), mask=img)
+    canvas.save(output_png, "PNG")
+
+    print(f"Logo selesai dipotong & diperbesar menjadi {canvas.width}x{canvas.height} px -> {output_png}")
     return True
 
 
@@ -847,13 +872,13 @@ def create_ass_for_clip(
 
 def get_logo_overlay_coords(position: str) -> str:
     coords = {
-        "top-center": "(W-w)/2:55",
-        "top-right": "W-w-44:115",
-        "top-left": "44:115",
-        "bottom-right": "W-w-165:H-h-140",
-        "bottom-left": "44:H-h-240",
+        "top-center": "(W-w)/2:42",
+        "top-right": "W-w-36:90",
+        "top-left": "36:90",
+        "bottom-right": "W-w-145:H-h-120",
+        "bottom-left": "36:H-h-220",
     }
-    return coords.get(position, "(W-w)/2:55")
+    return coords.get(position, "(W-w)/2:42")
 
 
 def build_video_filter(
@@ -866,12 +891,12 @@ def build_video_filter(
     logo_pos: str,
 ) -> str:
     if cam_crop:
-        # Crop simetris 72% lebar (buang 14% kiri & 14% kanan) agar gameplay tepat di tengah (50%)
+        # Crop simetris 60% tengah (buang 20% kiri & 20% kanan) agar gameplay di tengah & bebas ujung facecam
         base_chain = (
             "[0:v]split=3[v_game_bg][v_game_fg][v_cam];"
             "[v_game_bg]scale=1080:1076:force_original_aspect_ratio=increase,"
             "crop=1080:1076,gblur=sigma=30,eq=brightness=-0.04:saturation=1.18[g_bg];"
-            "[v_game_fg]crop=iw*0.72:ih:iw*0.14:0,scale=1080:-2[g_fg];"
+            "[v_game_fg]crop=iw*0.60:ih:iw*0.20:0,scale=1080:-2[g_fg];"
             "[g_bg][g_fg]overlay=(W-w)/2:(H-h)/2,pad=1080:1080:0:0:color=#14161C[top];"
             f"[v_cam]{cam_crop},scale=1080:840:force_original_aspect_ratio=increase,"
             "crop=1080:840[bottom];"
@@ -893,7 +918,7 @@ def build_video_filter(
     if has_logo:
         xy = get_logo_overlay_coords(logo_pos)
         logo_chain = (
-            "[2:v]format=rgba,colorchannelmixer=aa=0.95[logo];"
+            "[2:v]format=rgba[logo];"
             f"[v_card][logo]overlay={xy},"
             f"fade=t=in:st=0:d={fade_dur},"
             f"fade=t=out:st={fade_out_start:.2f}:d={fade_dur}[outv]"
