@@ -1,0 +1,81 @@
+name: Clipper Meme 1:1 (Header Putih + Watermark)
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Link Video YouTube / Live"
+        required: true
+        type: string
+      brief:
+        description: "Brief untuk AI (kosongkan jika pakai manual_clips)"
+        required: false
+        default: "Konten livestreaming / masak / IRL seru. Cari momen paling lucu, jahil, panik, atau reaksi pecah."
+        type: string
+      clip_count:
+        description: "Jumlah klip (untuk mode otomatis AI)"
+        required: true
+        default: "5"
+        type: choice
+        options:
+          - "3"
+          - "5"
+          - "8"
+          - "10"
+      manual_clips:
+        description: "Opsional: Potong manual (contoh: 01:39:40-01:40:08|dikerjain loh ya si botak)"
+        required: false
+        default: ""
+        type: string
+      crop_x:
+        description: "Geser fokus kotak 1:1 (-0.5 kiri, 0.0 tengah, 0.5 kanan)"
+        required: false
+        default: "0.0"
+        type: string
+
+jobs:
+  clip-meme:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Setup Deno (JS Runtime untuk yt-dlp)
+        uses: denoland/setup-deno@v2
+
+      - name: Install FFmpeg & Font
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-montserrat
+
+      - name: Install Python dependencies
+        run: pip install -U -r requirements.txt
+
+      - name: Siapkan Cookies YouTube
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+        run: |
+          if [ -n "$YT_COOKIES" ]; then
+            printf '%s' "$YT_COOKIES" > cookies.txt
+          fi
+
+      - name: Jalankan Clipper Meme 1:1
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VIDEO_URL: ${{ github.event.inputs.video_url }}
+          BRIEF: ${{ github.event.inputs.brief }}
+          CLIP_COUNT: ${{ github.event.inputs.clip_count }}
+          MANUAL_CLIPS: ${{ github.event.inputs.manual_clips }}
+          CROP_X: ${{ github.event.inputs.crop_x }}
+          LOGO_MODE: "on"
+        run: python clip_meme.py
+
+      - name: Upload hasil klip meme
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasil-clip-meme-${{ github.run_number }}
+          path: hasil_clip/*.mp4
